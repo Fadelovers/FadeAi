@@ -3,24 +3,24 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0e1013">
+<meta name="theme-color" content="#000000">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Chat GOAT</title>
 <style>
 :root{
-  --bg:#0e1013;
-  --surface:#16191e;
-  --surface2:#1d2127;
-  --raised:#22262e;
-  --border:#282d36;
-  --border-soft:#20242b;
-  --text:#e9ecf1;
-  --muted:#9aa4b2;
-  --accent:#e2b04a;
-  --accent-soft:rgba(226,176,74,.14);
-  --accent-ink:#191203;
-  --danger:#e5645e;
+  --bg:#000000;
+  --surface:#1a1a1c;
+  --surface2:#262629;
+  --raised:#303034;
+  --border:#333336;
+  --border-soft:#2a2a2d;
+  --text:#e6e6e9;
+  --muted:#9a9aa3;
+  --accent:#a78bfa;
+  --accent-soft:rgba(167,139,250,.15);
+  --accent-ink:#221040;
+  --danger:#f28b82;
   --radius-s:10px;
   --radius-m:14px;
   --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
@@ -58,6 +58,7 @@ button:disabled{cursor:not-allowed;opacity:.45}
   height:44px;padding:0 12px;border-radius:var(--radius-s);
   color:var(--muted);font-size:15px;
 }
+.hbtn-icon{width:44px;padding:0;justify-content:center}
 .hbtn:hover{background:var(--surface2);color:var(--text)}
 .hbtn:active{background:var(--raised)}
 .hbtn svg{flex:none}
@@ -99,12 +100,11 @@ main{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch}
   max-width:92%;word-wrap:break-word;overflow-wrap:break-word;
 }
 .msg.user .bubble{
-  background:var(--surface2);border:1px solid var(--border-soft);
-  border-bottom-right-radius:4px;
+  background:var(--surface2);
+  border-radius:18px;
 }
 .msg.assistant .bubble{
-  background:var(--surface);border:1px solid var(--border-soft);
-  border-bottom-left-radius:4px;
+  background:none;border:none;padding:0;
   max-width:100%;width:100%;
 }
 .msg-meta{
@@ -120,9 +120,9 @@ main{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch}
 .icon-btn:hover{background:var(--surface2);color:var(--text)}
 .icon-btn:active{background:var(--raised)}
 .msg-err{
-  border:1px solid rgba(229,100,94,.4);border-radius:var(--radius-m);
+  border:1px solid rgba(242,139,130,.35);border-radius:var(--radius-m);
   padding:12px 14px;display:flex;flex-direction:column;gap:10px;
-  background:rgba(229,100,94,.07);
+  background:rgba(242,139,130,.08);
 }
 .msg-err p{font-size:14px;color:var(--text)}
 .msg-err small{color:var(--muted)}
@@ -143,7 +143,7 @@ main{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch}
   border-radius:6px;padding:1px 5px;
 }
 .bubble pre{
-  background:#0a0c0f;border:1px solid var(--border-soft);
+  background:#141416;border:1px solid var(--border-soft);
   border-radius:var(--radius-s);margin:0 0 10px;
   overflow-x:auto;padding:10px 12px;
 }
@@ -316,6 +316,9 @@ noscript p{padding:16px;text-align:center}
       <span aria-hidden="true">Чаты</span>
     </button>
     <h1 class="app-title">Chat GOAT</h1>
+    <button class="hbtn hbtn-icon" id="btnSettings" aria-label="Настройки" aria-haspopup="dialog">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.98 19.3a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.7 8.98a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.08a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.08a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z"/></svg>
+    </button>
     <button class="model-chip" id="btnModel" aria-haspopup="dialog">
       <span class="model-dot" aria-hidden="true"></span>
       <span id="modelLabel">Модель</span>

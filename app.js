@@ -13,6 +13,7 @@
     btnDrawer: $("btnDrawer"), drawer: $("drawer"), btnCloseDrawer: $("btnCloseDrawer"),
     btnNewChat: $("btnNewChat"), chatItems: $("chatItems"),
     btnModel: $("btnModel"), modelSheet: $("modelSheet"),
+    btnSettings: $("btnSettings"),
     modelSearch: $("modelSearch"), modelList: $("modelList"),
     modelManual: $("modelManual"), btnModelManual: $("btnModelManual"),
     modelStatus: $("modelStatus"), modelLabel: $("modelLabel"),
@@ -715,6 +716,7 @@
   });
 
   els.btnModel.addEventListener("click", openModelSheet);
+  els.btnSettings.addEventListener("click", openSettings);
   els.modelSearch.addEventListener("input", function () { renderModelSheet(els.modelSearch.value); });
   els.btnModelManual.addEventListener("click", function () {
     var id = els.modelManual.value.trim();
