@@ -771,6 +771,13 @@
 
   els.scrim.addEventListener("click", function () { closeOverlay(); });
 
+  var closeBtns = document.querySelectorAll("[data-close]");
+  for (var ci = 0; ci < closeBtns.length; ci++) {
+    (function (btn) {
+      btn.addEventListener("click", function () { closeOverlay(); });
+    })(closeBtns[ci]);
+  }
+
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape" && state.overlay) {
       closeOverlay();
