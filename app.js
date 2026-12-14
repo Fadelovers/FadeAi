@@ -20,7 +20,8 @@
     settingsSheet: $("settingsSheet"),
     setEndpoint: $("setEndpoint"), setKey: $("setKey"),
     connStatus: $("connStatus"), btnTest: $("btnTest"), btnSave: $("btnSave"),
-    btnWipe: $("btnWipe"), scrim: $("scrim"), composer: $("composer")
+    btnWipe: $("btnWipe"), scrim: $("scrim"), composer: $("composer"),
+    attachRow: $("attachRow"), fileInput: $("fileInput"), attachStatus: $("attachStatus")
   };
 
   var state = {
@@ -32,6 +33,32 @@
     abort: null,
     overlay: null
   };
+
+  var pending = [];
+
+  function saveStore() {
+    var write = function () {
+      localStorage.setItem(LS_SETTINGS, JSON.stringify(state.settings));
+      localStorage.setItem(LS_CHATS, JSON.stringify(state.chats));
+      localStorage.setItem(LS_CHATS + ".active", state.activeId || "");
+    };
+    try { write(); return; } catch (e) { /* переполнение: чистим вложения */ }
+    for (var guard = 0; guard < 30; guard++) {
+      var stripped = false;
+      for (var ci = state.chats.length - 1; ci >= 0 && !stripped; ci--) {
+        var ms = state.chats[ci].messages;
+        for (var mi = 0; mi < ms.length && !stripped; mi++) {
+          var at = ms[mi].attachments;
+          if (!at) continue;
+          for (var ai = 0; ai < at.length; ai++) {
+            if (at[ai].b64) { at[ai].b64 = ""; stripped = true; break; }
+          }
+        }
+      }
+      if (!stripped) break;
+      try { write(); return; } catch (e2) { /* продолжаем чистить */ }
+    }
+  }
 
   function loadStore() {
     try {
@@ -56,14 +83,6 @@
           : state.chats[0].id;
       }
     } catch (e) { /* приватный режим: работаем в памяти */ }
-  }
-
-  function saveStore() {
-    try {
-      localStorage.setItem(LS_SETTINGS, JSON.stringify(state.settings));
-      localStorage.setItem(LS_CHATS, JSON.stringify(state.chats));
-      localStorage.setItem(LS_CHATS + ".active", state.activeId || "");
-    } catch (e) { /* нет хранилища */ }
   }
 
   function uid() {
@@ -127,6 +146,159 @@
       hint += " Если открыл файл напрямую, браузер может блокировать запрос из-за CORS: размести файл на https-хостинге.";
     }
     return hint + (e && e.message ? " (" + e.message + ")" : "");
+  }
+
+  // ---------- вложения ----------
+
+  function flashAttach(text) {
+    els.attachStatus.textContent = text;
+    setTimeout(function () {
+      if (els.attachStatus.textContent === text) els.attachStatus.textContent = "";
+    }, 4000);
+  }
+
+  function readAsDataURL(file) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () { resolve(r.result); };
+      r.onerror = function () { reject(new Error("Файл не читается.")); };
+      r.readAsDataURL(file);
+    });
+  }
+
+  function readAsText(file, cap) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () { resolve(r.result); };
+      r.onerror = function () { reject(new Error("Файл не читается.")); };
+      r.readAsText(cap ? file.slice(0, cap) : file);
+    });
+  }
+
+  function readAsBytes(file) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () { resolve(new Uint8Array(r.result)); };
+      r.onerror = function () { reject(new Error("Файл не читается.")); };
+      r.readAsArrayBuffer(file);
+    });
+  }
+
+  function looksBinary(bytes) {
+    var bad = 0;
+    var n = Math.min(bytes.length, 1024);
+    for (var i = 0; i < n; i++) {
+      var b = bytes[i];
+      if (b === 0 || (b < 9) || (b > 13 && b < 32 && b !== 27)) bad++;
+    }
+    return bad / n > 0.1;
+  }
+
+  function loadImage(url) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image();
+      img.onload = function () { resolve(img); };
+      img.onerror = function () { reject(new Error("Картинка не распознана.")); };
+      img.src = url;
+    });
+  }
+
+  function processImage(file) {
+    return readAsDataURL(file).then(function (dataUrl) {
+      return loadImage(dataUrl).then(function (img) {
+        var w = img.naturalWidth, h = img.naturalHeight;
+        var mime = file.type || "image/png";
+        var b64 = String(dataUrl).split(",")[1];
+        if (file.size > 1200000 || Math.max(w, h) > 2200) {
+          var s = Math.min(1568 / Math.max(w, h), 1);
+          var c = document.createElement("canvas");
+          c.width = Math.max(1, Math.round(w * s));
+          c.height = Math.max(1, Math.round(h * s));
+          c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+          var small = c.toDataURL("image/jpeg", 0.85);
+          b64 = small.split(",")[1];
+          mime = "image/jpeg";
+          w = c.width;
+          h = c.height;
+        }
+        return { kind: "image", name: file.name, mime: mime, b64: b64, w: w, h: h };
+      });
+    });
+  }
+
+  function handleFiles(files) {
+    var queue = [];
+    for (var i = 0; i < files.length; i++) queue.push(files[i]);
+    return queue.reduce(function (chain, file) {
+      return chain.then(function () {
+        if (file.type && file.type.indexOf("image/") === 0) {
+          return processImage(file).then(function (a) {
+            pending.push(a);
+            renderAttach();
+          }).catch(function (e) {
+            flashAttach(e.message || "Картинку не удалось обработать.");
+          });
+        }
+        return readAsBytes(file.slice(0, 1024)).then(function (bytes) {
+          if (looksBinary(bytes)) {
+            flashAttach("«" + file.name + "»: бинарный файл текстом не передать. Возьми фото или текстовый файл.");
+            return null;
+          }
+          var cap = file.size > 400000 ? 400000 : null;
+          return readAsText(file, cap).then(function (text) {
+            pending.push({ kind: "file", name: file.name, size: file.size, text: text });
+            renderAttach();
+          });
+        }).catch(function (e) {
+          flashAttach(e.message || "Файл не удалось прочитать.");
+        });
+      });
+    }, Promise.resolve());
+  }
+
+  function dataUrlOf(a) {
+    return "data:" + a.mime + ";base64," + a.b64;
+  }
+
+  function renderAttach() {
+    var row = els.attachRow;
+    row.innerHTML = "";
+    row.hidden = !pending.length;
+    pending.forEach(function (a, idx) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = a.kind === "image" ? "thumb" : "file-chip";
+      b.setAttribute("aria-label", "Убрать: " + a.name);
+      b.title = "Убрать";
+      if (a.kind === "image") {
+        var img = document.createElement("img");
+        img.src = dataUrlOf(a);
+        img.width = a.w;
+        img.height = a.h;
+        img.alt = "";
+        var rm = document.createElement("span");
+        rm.className = "rm";
+        rm.textContent = "×";
+        rm.setAttribute("aria-hidden", "true");
+        b.appendChild(img);
+        b.appendChild(rm);
+      } else {
+        var s = document.createElement("span");
+        s.textContent = a.name;
+        var rm2 = document.createElement("span");
+        rm2.className = "rm";
+        rm2.textContent = "×";
+        rm2.setAttribute("aria-hidden", "true");
+        b.appendChild(s);
+        b.appendChild(rm2);
+      }
+      b.addEventListener("click", function () {
+        pending.splice(idx, 1);
+        renderAttach();
+      });
+      row.appendChild(b);
+    });
+    updateSendState();
   }
 
   // ---------- модели ----------
@@ -314,13 +486,42 @@
 
     var bubble = document.createElement("div");
     bubble.className = "bubble";
-    if (isStreaming) {
-      bubble.innerHTML = renderMarkdown(m.content) + '<span class="caret" aria-hidden="true"></span>';
-    } else {
-      bubble.innerHTML = renderMarkdown(m.content);
+    var atts = m.attachments;
+    if (atts && atts.length) {
+      var box = document.createElement("div");
+      box.className = "att-imgs";
+      for (var ai = 0; ai < atts.length; ai++) {
+        var a = atts[ai];
+        if (a.kind === "image" && a.b64) {
+          var im = document.createElement("img");
+          im.src = dataUrlOf(a);
+          im.width = a.w;
+          im.height = a.h;
+          im.alt = "Прикреплённое фото: " + (a.name || "изображение");
+          box.appendChild(im);
+        } else if (a.kind === "image") {
+          var d = document.createElement("span");
+          d.className = "dropped";
+          d.textContent = "фото удалено из памяти";
+          box.appendChild(d);
+        } else {
+          var fc = document.createElement("span");
+          fc.className = "file-att";
+          fc.textContent = a.name;
+          box.appendChild(fc);
+        }
+      }
+      bubble.appendChild(box);
     }
+    var textHost = document.createElement("div");
+    if (isStreaming) {
+      textHost.innerHTML = renderMarkdown(m.content) + '<span class="caret" aria-hidden="true"></span>';
+    } else {
+      textHost.innerHTML = renderMarkdown(m.content);
+    }
+    bubble.appendChild(textHost);
     wrap.appendChild(bubble);
-    decorateCodeBlocks(bubble, m.content);
+    decorateCodeBlocks(textHost, m.content);
 
     var meta = document.createElement("div");
     meta.className = "msg-meta";
@@ -440,17 +641,39 @@
   }
 
   function updateSendState() {
-    els.btnSend.disabled = state.streaming || !els.input.value.trim() || !state.settings.key;
+    els.btnSend.disabled = state.streaming || (!els.input.value.trim() && !pending.length) || !state.settings.key;
   }
 
-  function buildPayloadMessages(chat) {
+  function contentFor(m, wire) {
+    var atts = m.attachments;
+    if (!atts || !atts.length) return m.content;
+    var parts = [];
+    if (m.content) parts.push({ type: "text", text: m.content });
+    for (var i = 0; i < atts.length; i++) {
+      var a = atts[i];
+      if (a.kind === "image" && a.b64) {
+        if (wire === "anthropic") {
+          parts.push({ type: "image", source: { type: "base64", media_type: a.mime, data: a.b64 } });
+        } else {
+          parts.push({ type: "image_url", image_url: { url: dataUrlOf(a) } });
+        }
+      } else if (a.kind === "image") {
+        parts.push({ type: "text", text: "[фото удалено из локальной памяти]" });
+      } else if (a.text != null) {
+        parts.push({ type: "text", text: "[Файл " + a.name + "]\n" + a.text });
+      }
+    }
+    return parts;
+  }
+
+  function buildPayloadMessages(chat, wire) {
     var msgs = [];
     var sys = chat.system || "";
     if (sys) msgs.push({ role: "system", content: sys });
     for (var i = 0; i < chat.messages.length; i++) {
       var m = chat.messages[i];
       if (m.error) continue;
-      msgs.push({ role: m.role, content: m.content });
+      msgs.push({ role: m.role, content: contentFor(m, wire) });
     }
     return msgs;
   }
@@ -479,7 +702,7 @@
     var url, headers, body;
     if (wire === "anthropic") {
       var sys = [], msgs = [];
-      var base = buildPayloadMessages(chat);
+      var base = buildPayloadMessages(chat, wire);
       for (var i = 0; i < base.length; i++) {
         if (base[i].role === "system") sys.push(base[i].content);
         else msgs.push(base[i]);
@@ -492,7 +715,7 @@
       url = apiUrl("/messages");
     } else {
       headers = apiHeaders();
-      body = { model: modelId || undefined, messages: buildPayloadMessages(chat), stream: true };
+      body = { model: modelId || undefined, messages: buildPayloadMessages(chat, wire), stream: true };
       url = apiUrl("/chat/completions");
     }
     return fetch(url, {
@@ -557,7 +780,7 @@
 
   function send() {
     var text = els.input.value.trim();
-    if (!text || state.streaming || !state.settings.key) return;
+    if ((!text && !pending.length) || state.streaming || !state.settings.key) return;
     if (!currentModel()) {
       openModelSheet();
       els.modelStatus.textContent = "Сначала выбери модель.";
@@ -566,11 +789,15 @@
     }
     var chat = ensureChat();
     if (chat.messages.length === 0) {
-      chat.title = text.length > 34 ? text.slice(0, 34) + "…" : text;
+      var title = text || (pending[0] && pending[0].name) || "Новый чат";
+      chat.title = title.length > 34 ? title.slice(0, 34) + "…" : title;
     }
+    var atts = pending.slice();
+    pending = [];
     els.input.value = "";
     autosize();
-    chat.messages.push({ role: "user", content: text, ts: Date.now() });
+    renderAttach();
+    chat.messages.push({ role: "user", content: text, attachments: atts.length ? atts : null, ts: Date.now() });
     saveStore();
     var empty = els.msgList.querySelector(".chat-empty");
     if (empty) empty.remove();
@@ -701,6 +928,13 @@
   });
   els.composer.addEventListener("submit", function (e) { e.preventDefault(); send(); });
   els.btnStop.addEventListener("click", stop);
+
+  els.fileInput.addEventListener("change", function () {
+    if (els.fileInput.files && els.fileInput.files.length) {
+      handleFiles(els.fileInput.files);
+      els.fileInput.value = "";
+    }
+  });
 
   els.btnDrawer.addEventListener("click", openDrawer);
   els.btnCloseDrawer.addEventListener("click", function () { closeOverlay(); });
