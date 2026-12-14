@@ -82,6 +82,19 @@
           ? saved
           : state.chats[0].id;
       }
+      for (var ri = 0; ri < state.chats.length; ri++) {
+        var rc = state.chats[ri];
+        if (rc.streaming) rc.streaming = false;
+        var rms = rc.messages || [];
+        for (var rj = 0; rj < rms.length; rj++) {
+          if (rms[rj].streaming) {
+            rms[rj].streaming = false;
+            if (!rms[rj].content) {
+              rms[rj] = { role: "assistant", error: "Генерация прервалась при перезагрузке страницы. Нажми Повторить.", ts: rms[rj].ts || Date.now() };
+            }
+          }
+        }
+      }
     } catch (e) { /* приватный режим: работаем в памяти */ }
   }
 
@@ -470,9 +483,11 @@
     for (var i = 0; i < c.messages.length; i++) {
       var m = c.messages[i];
       if (m.error) appendErrorNode(m, i === c.messages.length - 1);
-      else appendMessageNode(m, false);
+      else appendMessageNode(m, !!m.streaming);
     }
     updateModelChip();
+    updateStreamUI();
+    ensureElapsedTimer();
     scrollBottom(false);
   }
 
@@ -528,6 +543,12 @@
     var time = document.createElement("span");
     time.textContent = fmtTime(m.ts || Date.now());
     meta.appendChild(time);
+    if (isStreaming) {
+      var el = document.createElement("span");
+      el.id = "elapsed";
+      el.textContent = "генерация: " + fmtElapsed(Date.now() - (m.ts || Date.now()));
+      meta.appendChild(el);
+    }
     if (!isStreaming) {
       var acts = document.createElement("div");
       acts.className = "msg-actions";
@@ -632,19 +653,57 @@
 
   // ---------- отправка ----------
 
-  function setStreaming(on) {
-    state.streaming = on;
+  var streamCtx = null;
+  var watchdog = null;
+  var elapsedTimer = null;
+
+  function updateStreamUI() {
+    var on = !!streamCtx;
     els.btnSend.hidden = on;
     els.btnStop.hidden = !on;
-    els.input.disabled = false;
     updateSendState();
   }
 
   function updateSendState() {
-    els.btnSend.disabled = state.streaming || (!els.input.value.trim() && !pending.length) || !state.settings.key;
+    els.btnSend.disabled = !!streamCtx || (!els.input.value.trim() && !pending.length) || !state.settings.key;
   }
 
-  function contentFor(m, wire) {
+  function startWatchdog() {
+    stopWatchdog();
+    watchdog = setInterval(function () {
+      if (!streamCtx) return;
+      if (Date.now() - streamCtx.lastDataAt > 90000) {
+        if (state.abort) state.abort.abort();
+        finishStream(streamCtx, new Error("Сервер молчал 90 секунд, я остановил запрос по таймауту. Попробуй ещё раз или возьми модель побыстрее."));
+      }
+    }, 5000);
+  }
+
+  function stopWatchdog() {
+    if (watchdog) { clearInterval(watchdog); watchdog = null; }
+  }
+
+  function fmtElapsed(ms) {
+    var s = Math.max(0, Math.round(ms / 1000));
+    return s >= 60 ? Math.floor(s / 60) + " мин " + (s % 60) + " с" : s + " с";
+  }
+
+  function ensureElapsedTimer() {
+    if (elapsedTimer) { clearInterval(elapsedTimer); elapsedTimer = null; }
+    if (!streamCtx) return;
+    elapsedTimer = setInterval(function () {
+      var el = document.getElementById("elapsed");
+      if (!el || !streamCtx) {
+        if (elapsedTimer) { clearInterval(elapsedTimer); elapsedTimer = null; }
+        return;
+      }
+      el.textContent = "генерация: " + fmtElapsed(Date.now() - streamCtx.msg.ts);
+    }, 1000);
+  }
+
+  var IMAGE_CONTEXT_LIMIT = 6;
+
+  function contentFor(m, wire, seen, total) {
     var atts = m.attachments;
     if (!atts || !atts.length) return m.content;
     var parts = [];
@@ -652,6 +711,11 @@
     for (var i = 0; i < atts.length; i++) {
       var a = atts[i];
       if (a.kind === "image" && a.b64) {
+        seen.n++;
+        if (seen.n <= total - IMAGE_CONTEXT_LIMIT) {
+          parts.push({ type: "text", text: "[фото из более ранней истории, опущено для скорости]" });
+          continue;
+        }
         if (wire === "anthropic") {
           parts.push({ type: "image", source: { type: "base64", media_type: a.mime, data: a.b64 } });
         } else {
@@ -670,10 +734,19 @@
     var msgs = [];
     var sys = chat.system || "";
     if (sys) msgs.push({ role: "system", content: sys });
+    var total = 0;
+    for (var t = 0; t < chat.messages.length; t++) {
+      var tm = chat.messages[t];
+      if (tm.error || !tm.attachments) continue;
+      for (var ta = 0; ta < tm.attachments.length; ta++) {
+        if (tm.attachments[ta].kind === "image" && tm.attachments[ta].b64) total++;
+      }
+    }
+    var seen = { n: 0 };
     for (var i = 0; i < chat.messages.length; i++) {
       var m = chat.messages[i];
       if (m.error) continue;
-      msgs.push({ role: m.role, content: contentFor(m, wire) });
+      msgs.push({ role: m.role, content: contentFor(m, wire, seen, total) });
     }
     return msgs;
   }
@@ -780,7 +853,7 @@
 
   function send() {
     var text = els.input.value.trim();
-    if ((!text && !pending.length) || state.streaming || !state.settings.key) return;
+    if ((!text && !pending.length) || streamCtx || !state.settings.key) return;
     if (!currentModel()) {
       openModelSheet();
       els.modelStatus.textContent = "Сначала выбери модель.";
@@ -808,41 +881,81 @@
   }
 
   function streamAssistant(chat) {
-    var a = { role: "assistant", content: "", ts: Date.now() };
+    if (streamCtx) return;
+    var a = { role: "assistant", content: "", ts: Date.now(), streaming: true };
     chat.messages.push(a);
-    var node = appendMessageNode(a, true);
-    setStreaming(true);
-    var pending = false, dirty = false;
+    chat.streaming = true;
+    saveStore();
+    streamCtx = { chat: chat, msg: a, lastSaveAt: Date.now(), lastDataAt: Date.now() };
+    state.abort = null;
+    updateStreamUI();
+    ensureElapsedTimer();
+    startWatchdog();
+    if (activeChat() === chat) renderMessages();
+    else renderChatItems();
+    var dirty = false, raf = 0;
     function tick() {
-      pending = false;
+      raf = 0;
       if (!dirty) return;
       dirty = false;
-      var bubble = node.querySelector(".bubble");
+      if (!streamCtx || activeChat() !== chat) return;
+      var nodes = els.msgList.querySelectorAll(".msg.assistant");
+      var n = nodes.length ? nodes[nodes.length - 1] : null;
+      if (!n) return;
+      var bubble = n.querySelector(".bubble");
+      if (!bubble) return;
       bubble.innerHTML = renderMarkdown(a.content) + '<span class="caret" aria-hidden="true"></span>';
       decorateCodeBlocks(bubble, a.content);
       var nearBottom = els.main.scrollHeight - els.main.scrollTop - els.main.clientHeight < 140;
       if (nearBottom) scrollBottom(false);
     }
+    function scheduleSave() {
+      var now = Date.now();
+      if (now - streamCtx.lastSaveAt > 2500) {
+        streamCtx.lastSaveAt = now;
+        saveStore();
+      }
+    }
     requestCompletion(chat, function (piece) {
+      streamCtx.lastDataAt = Date.now();
       a.content += piece;
       dirty = true;
-      if (!pending) { pending = true; requestAnimationFrame(tick); }
+      if (!raf) raf = requestAnimationFrame(tick);
+      scheduleSave();
     }).then(function () {
-      if (!a.content) a.content = "(пустой ответ модели)";
-      setStreaming(false);
-      state.abort = null;
-      renderMessages();
-      saveStore();
-      renderChatItems();
+      finishStream(streamCtx, null);
     }).catch(function (e) {
-      setStreaming(false);
-      state.abort = null;
-      chat.messages.pop();
-      var err = { role: "assistant", error: (e && e.name === "AbortError") ? "Генерация остановлена." : (e && e.message ? e.message : netErrorHint(e)), ts: Date.now() };
-      chat.messages.push(err);
-      renderMessages();
-      saveStore();
+      finishStream(streamCtx, e);
     });
+  }
+
+  function finishStream(ctx, e) {
+    if (!ctx || streamCtx !== ctx) return;
+    streamCtx = null;
+    stopWatchdog();
+    ensureElapsedTimer();
+    var chat = ctx.chat, a = ctx.msg;
+    chat.streaming = false;
+    a.streaming = false;
+    state.abort = null;
+    if (e) {
+      if (e.name === "AbortError" && a.content) {
+        // стоп пользователем: частичный ответ остаётся как обычное сообщение
+      } else {
+        chat.messages.pop();
+        chat.messages.push({
+          role: "assistant",
+          error: (e.name === "AbortError") ? "Генерация остановлена." : (e.message || netErrorHint(e)),
+          ts: Date.now()
+        });
+      }
+    } else if (!a.content) {
+      a.content = "(пустой ответ модели)";
+    }
+    saveStore();
+    updateStreamUI();
+    renderChatItems();
+    if (activeChat() === chat) renderMessages();
   }
 
   function stop() {
@@ -851,7 +964,7 @@
 
   function regenerate() {
     var chat = activeChat();
-    if (!chat || state.streaming) return;
+    if (!chat || streamCtx) return;
     var last = chat.messages[chat.messages.length - 1];
     if (!last || last.role !== "assistant") return;
     chat.messages.pop();
@@ -862,7 +975,7 @@
 
   function retryLast() {
     var chat = activeChat();
-    if (!chat || state.streaming) return;
+    if (!chat || streamCtx) return;
     var last = chat.messages[chat.messages.length - 1];
     if (!last || !last.error) return;
     chat.messages.pop();
