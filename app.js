@@ -379,18 +379,28 @@
 
   function updateModelChip() {
     var id = currentModel();
-    els.modelLabel.textContent = id || "Модель";
+    var missing = id && state.models.length && !findModel(id);
+    els.modelLabel.textContent = id ? (missing ? id + " (недоступна)" : id) : "Модель";
   }
+
+  var pendingModelErr = "";
 
   function loadModelsQuiet() {
     els.modelStatus.textContent = "Загружаю список моделей...";
     els.modelStatus.className = "status";
     fetchModels().then(function (list) {
-      els.modelStatus.textContent = "Доступно моделей: " + list.length;
-      els.modelStatus.className = "status ok";
+      if (pendingModelErr) {
+        els.modelStatus.textContent = pendingModelErr;
+        els.modelStatus.className = "status err";
+        pendingModelErr = "";
+      } else {
+        els.modelStatus.textContent = "Доступно моделей: " + list.length;
+        els.modelStatus.className = "status ok";
+      }
       renderModelSheet(els.modelSearch.value);
       updateModelChip();
     }).catch(function (e) {
+      pendingModelErr = "";
       els.modelStatus.textContent = e.message || "Не удалось загрузить список моделей.";
       els.modelStatus.className = "status err";
       renderModelSheet(els.modelSearch.value);
@@ -602,6 +612,21 @@
         st.textContent = "Настройки";
         st.addEventListener("click", function () { openSettings(); });
         row.appendChild(st);
+      }
+      var c = activeChat();
+      var mi = c ? c.messages.indexOf(m) : -1;
+      var prev = mi > 0 ? c.messages[mi - 1] : null;
+      var hasImgs = !!(prev && prev.attachments && prev.attachments.some(function (x) { return x.kind === "image"; }));
+      if (hasImgs) {
+        var hint = document.createElement("small");
+        hint.textContent = "Модель не приняла фото: у выбранной модели, скорее всего, нет зрения. Возьми Gemini, GPT, Claude или модель с Vision в названии.";
+        box.appendChild(hint);
+        var noImg = document.createElement("button");
+        noImg.className = "btn";
+        noImg.type = "button";
+        noImg.textContent = "Повторить без фото";
+        noImg.addEventListener("click", function () { retryWithoutImages(); });
+        row.appendChild(noImg);
       }
       box.appendChild(row);
     }
@@ -855,9 +880,11 @@
     var text = els.input.value.trim();
     if ((!text && !pending.length) || streamCtx || !state.settings.key) return;
     if (!currentModel()) {
-      openModelSheet();
-      els.modelStatus.textContent = "Сначала выбери модель.";
-      els.modelStatus.className = "status err";
+      openModelSheet("Сначала выбери модель.");
+      return;
+    }
+    if (state.models.length && !findModel(currentModel())) {
+      openModelSheet("Модель «" + currentModel() + "» недоступна, её сняли с раздачи. Выбери другую из списка.");
       return;
     }
     var chat = ensureChat();
@@ -973,6 +1000,22 @@
     streamAssistant(chat);
   }
 
+  function retryWithoutImages() {
+    var chat = activeChat();
+    if (!chat || streamCtx) return;
+    var last = chat.messages[chat.messages.length - 1];
+    if (!last || !last.error) return;
+    chat.messages.pop();
+    var prev = chat.messages[chat.messages.length - 1];
+    if (prev && prev.attachments) {
+      var kept = prev.attachments.filter(function (x) { return x.kind !== "image"; });
+      prev.attachments = kept.length ? kept : null;
+      saveStore();
+    }
+    renderMessages();
+    streamAssistant(chat);
+  }
+
   function retryLast() {
     var chat = activeChat();
     if (!chat || streamCtx) return;
@@ -1011,10 +1054,15 @@
   }
 
   function openDrawer() { renderChatItems(); openOverlay(els.drawer, els.btnDrawer); }
-  function openModelSheet() {
+  function openModelSheet(errText) {
+    pendingModelErr = errText || "";
     renderModelSheet(els.modelSearch.value);
     loadModelsQuiet();
     openOverlay(els.modelSheet, els.btnModel);
+    if (pendingModelErr) {
+      els.modelStatus.textContent = pendingModelErr;
+      els.modelStatus.className = "status err";
+    }
   }
   function openSettings() {
     els.setEndpoint.value = state.settings.endpoint;
